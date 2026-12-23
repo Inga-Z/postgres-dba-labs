@@ -1,0 +1,26 @@
+# Тот же кластер, что в лабе 1, но на EKS: 3 узла в разных зонах доступности
+apiVersion: "acid.zalan.do/v1"
+kind: postgresql
+metadata:
+  name: acid-pglab
+spec:
+  teamId: "acid"
+  numberOfInstances: 3
+  volume:
+    size: 5Gi
+    storageClass: auto-ebs-gp3
+  users:
+    app_owner: [createdb]
+  databases:
+    app: app_owner
+  postgresql:
+    version: "17"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  patroni:
+    synchronous_mode: true

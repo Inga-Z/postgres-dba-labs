@@ -1,0 +1,60 @@
+# Шаг 5: реплики через pg_basebackup. Идемпотентно: если standby.signal уже есть — не трогаем.
+- name: Потоковые реплики
+  hosts: replicas
+  become: true
+  serial: 1                       # по одной
+  vars:
+    primary_ip: "{{ hostvars[groups['primary'][0]].private_ip }}"
+    pg_data_dir: "/var/lib/postgresql/{{ pg_version }}/main"
+    pg_service: "postgresql@{{ pg_version }}-main"
+  tasks:
+    - name: Уже реплика?
+      ansible.builtin.stat:
+        path: "{{ pg_data_dir }}/standby.signal"
+      register: standby
+
+    - name: Пересоздать как реплику
+      when: not standby.stat.exists
+      block:
+        - name: Остановить PostgreSQL
+          ansible.builtin.service:
+            name: "{{ pg_service }}"
+            state: stopped
+
+        - name: Очистить каталог данных
+          ansible.builtin.file:
+            path: "{{ pg_data_dir }}"
+            state: absent
+
+        - name: pg_basebackup с primary (-R пишет standby.signal и primary_conninfo)
+          ansible.builtin.command:
+            cmd: >-
+              /usr/lib/postgresql/{{ pg_version }}/bin/pg_basebackup
+              -h {{ primary_ip }} -U {{ pg_repl_user }} -D {{ pg_data_dir }}
+              -R -X stream -c fast
+          environment:
+            PGPASSWORD: "{{ pg_repl_password }}"
+          become_user: postgres
+          no_log: true
+          changed_when: true
+
+        - name: Запустить реплику
+          ansible.builtin.service:
+            name: "{{ pg_service }}"
+            state: started
+
+# Проверка на primary
+- name: Проверить репликацию
+  hosts: primary
+  become: true
+  become_user: postgres
+  tasks:
+    - name: pg_stat_replication
+      community.postgresql.postgresql_query:
+        login_db: postgres          # явно, иначе WARNING «Database name has not been passed»
+        query: SELECT client_addr, state, sync_state FROM pg_stat_replication
+      register: repl
+
+    - name: Показать
+      ansible.builtin.debug:
+        var: repl.query_result

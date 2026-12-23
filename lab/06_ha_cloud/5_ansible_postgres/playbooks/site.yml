@@ -1,0 +1,30 @@
+# Шаг 3: установка и настройка PostgreSQL на всех узлах
+- name: PostgreSQL на всех узлах
+  hosts: postgres
+  become: true
+  roles:
+    - postgresql
+
+# Шаг 4: роли и база на primary
+- name: Объекты на primary
+  hosts: primary
+  become: true
+  become_user: postgres
+  tasks:
+    - name: Пользователь для репликации
+      community.postgresql.postgresql_user:
+        name: "{{ pg_repl_user }}"
+        password: "{{ pg_repl_password }}"
+        role_attr_flags: REPLICATION,LOGIN
+      no_log: true
+
+    - name: Владелец базы приложения
+      community.postgresql.postgresql_user:
+        name: "{{ pg_app_user }}"
+        password: "{{ pg_app_password }}"
+      no_log: true
+
+    - name: База приложения
+      community.postgresql.postgresql_db:
+        name: "{{ pg_app_db }}"
+        owner: "{{ pg_app_user }}"

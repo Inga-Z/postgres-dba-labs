@@ -1,0 +1,11 @@
+services:
+  pg:
+    build: .
+    container_name: bk_pg
+    ports: ["5441:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - repo:/var/lib/pgbackrest
+volumes:
+  pgdata:
+  repo:

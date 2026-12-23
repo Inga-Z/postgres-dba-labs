@@ -1,0 +1,16 @@
+# Общие переменные для всех узлов (самый низкий приоритет из inventory-переменных)
+pg_version: 17
+pg_listen: "*"
+pg_max_connections: 100
+pg_shared_buffers: 256MB
+pg_work_mem: 8MB
+pg_app_db: app
+pg_app_user: app_owner
+pg_repl_user: replicator
+# Пароли — в зашифрованном group_vars/all/vault.yml (шаг 2): vault_pg_app_password, vault_pg_repl_password
+pg_app_password: "{{ vault_pg_app_password }}"
+pg_repl_password: "{{ vault_pg_repl_password }}"
+# Упражнение «приоритет переменных» (шаг 6)
+precedence_demo: "из group_vars/all"
+# Python на серверах указан явно: иначе Ansible ищет его сам и пишет WARNING (Ubuntu 24.04 → python3.12)
+ansible_python_interpreter: /usr/bin/python3

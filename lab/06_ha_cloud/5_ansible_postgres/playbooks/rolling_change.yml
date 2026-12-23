@@ -1,0 +1,13 @@
+# Шаг 7: поменять параметр на всех узлах — сначала реплики по одной, primary последним
+- name: Реплики по одной
+  hosts: replicas
+  become: true
+  serial: 1
+  roles:
+    - postgresql
+
+- name: Primary последним
+  hosts: primary
+  become: true
+  roles:
+    - postgresql

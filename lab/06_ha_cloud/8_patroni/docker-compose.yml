@@ -1,0 +1,105 @@
+x-etcd: &etcd-base
+  image: quay.io/coreos/etcd:v3.6.18
+x-etcd-env: &etcd-env
+  ETCD_DATA_DIR: /etcd-data
+  ETCD_INITIAL_CLUSTER: etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_INITIAL_CLUSTER_TOKEN: test-clusters
+  ETCD_INITIAL_CLUSTER_STATE: new
+x-pgnode: &pgnode-base        # ← сюда: build и image
+    build: .
+    image: pg-patroni
+x-pgnode-env: &pgnode-env     # ← сюда: 3 пароля + PATRONICTL_CONFIG_FILE
+    PATRONI_SUPERUSER_PASSWORD: ${PG_SUPERUSER_PASSWORD}
+    PATRONI_REPLICATION_PASSWORD: ${PG_REPLICATION_PASSWORD}
+    PATRONI_REWIND_PASSWORD: ${PG_REWIND_PASSWORD}
+    PATRONICTL_CONFIG_FILE: /etc/patroni/patroni.yml
+
+services:
+  etcd1:
+    <<: *etcd-base
+    container_name: etcd1
+    volumes:
+      - etcd1_data:/etcd-data
+    environment:
+      ETCD_NAME: etcd1
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd1:2380
+      <<: *etcd-env
+
+  etcd2:
+    <<: *etcd-base
+    container_name: etcd2
+    volumes:
+      - etcd2_data:/etcd-data
+    environment:
+      ETCD_NAME: etcd2
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd2:2380
+      <<: *etcd-env
+
+  etcd3:
+    <<: *etcd-base
+    container_name: etcd3
+    volumes:
+      - etcd3_data:/etcd-data
+    environment:
+      ETCD_NAME: etcd3
+      ETCD_ADVERTISE_CLIENT_URLS: http://etcd3:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://etcd3:2380
+      <<: *etcd-env
+
+  pgnode1:
+    <<: *pgnode-base
+    container_name: pgnode1
+    volumes:
+      - pgnode1_data:/var/lib/postgresql/data
+      - ./patroni.yml:/etc/patroni/patroni.yml:ro
+    environment:
+      PATRONI_NAME: pgnode1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pgnode1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pgnode1:5432
+      <<: *pgnode-env
+
+  pgnode2:
+    <<: *pgnode-base
+    container_name: pgnode2
+    volumes:
+      - pgnode2_data:/var/lib/postgresql/data
+      - ./patroni.yml:/etc/patroni/patroni.yml:ro
+    environment:
+      PATRONI_NAME: pgnode2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pgnode2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pgnode2:5432
+      <<: *pgnode-env
+
+  pgnode3:
+    <<: *pgnode-base
+    container_name: pgnode3
+    volumes:
+      - pgnode3_data:/var/lib/postgresql/data
+      - ./patroni.yml:/etc/patroni/patroni.yml:ro
+    environment:
+      PATRONI_NAME: pgnode3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pgnode3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pgnode3:5432
+      <<: *pgnode-env
+
+  haproxy:
+    image: haproxy:lts
+    container_name: haproxy
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:15433:5433"
+      - "127.0.0.1:17000:7000"
+
+volumes:
+  etcd1_data:
+  etcd2_data:
+  etcd3_data:
+  pgnode1_data:
+  pgnode2_data:
+  pgnode3_data:

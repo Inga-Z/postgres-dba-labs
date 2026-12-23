@@ -1,0 +1,55 @@
+# Установка PostgreSQL из репозитория PGDG и базовая настройка
+- name: python3-debian (нужен модулю deb822_repository)
+  ansible.builtin.apt:
+    name: python3-debian
+    update_cache: true
+    state: present
+
+- name: Репозиторий PGDG
+  ansible.builtin.deb822_repository:
+    name: pgdg
+    types: deb
+    uris: https://apt.postgresql.org/pub/repos/apt
+    suites: "{{ ansible_facts['distribution_release'] }}-pgdg"   # факт ОС (noble); прямое имя ansible_distribution_release устарело
+    components: main
+    signed_by: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+
+- name: Пакеты PostgreSQL
+  ansible.builtin.apt:
+    name:
+      - "postgresql-{{ pg_version }}"
+      - python3-psycopg2
+      - acl            # нужен для become_user: postgres
+    update_cache: true
+    state: present
+
+- name: Параметры в conf.d (postgresql.conf их подключает через include_dir)
+  ansible.builtin.template:
+    src: 90-ansible.conf.j2
+    dest: "{{ pg_conf_dir }}/conf.d/90-ansible.conf"
+    owner: postgres
+    group: postgres
+    mode: "0644"
+  notify: Restart postgresql      # listen_addresses и wal_level требуют рестарта
+
+- name: pg_hba — приложение и репликация из VPC
+  community.postgresql.postgresql_pg_hba:
+    dest: "{{ pg_conf_dir }}/pg_hba.conf"
+    contype: host
+    databases: "{{ item.db }}"
+    users: "{{ item.user }}"
+    source: 10.20.0.0/16
+    method: scram-sha-256
+  loop:
+    - { db: "{{ pg_app_db }}", user: "{{ pg_app_user }}" }
+    - { db: replication, user: "{{ pg_repl_user }}" }
+  notify: Reload postgresql
+
+- name: Применить рестарт / reload сейчас, до создания объектов
+  ansible.builtin.meta: flush_handlers
+
+- name: Служба запущена и включена
+  ansible.builtin.service:
+    name: "{{ pg_service }}"
+    state: started
+    enabled: true

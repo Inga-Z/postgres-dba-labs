@@ -1,0 +1,20 @@
+# Секреты и окружение
+.env
+.env.*
+*.pem
+*.key
+vault.yml
+
+# Terraform: состояние, планы, провайдеры
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+*.tfplan
+crash.log
+
+# Ansible: инвентарь генерирует Terraform (лаба 4)
+hosts.ini
+
+# macOS
+.DS_Store

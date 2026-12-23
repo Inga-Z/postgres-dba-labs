@@ -1,0 +1,8 @@
+# Шаг 6: откуда берётся значение переменной
+- name: Приоритет переменных
+  hosts: postgres
+  gather_facts: false
+  tasks:
+    - name: Значение precedence_demo
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ precedence_demo }}"

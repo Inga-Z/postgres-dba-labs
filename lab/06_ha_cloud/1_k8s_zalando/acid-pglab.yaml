@@ -1,0 +1,26 @@
+# Кластер PostgreSQL для оператора Zalando: 3 узла (лидер + 2 реплики), Patroni внутри (образ Spilo)
+apiVersion: "acid.zalan.do/v1"
+kind: postgresql
+metadata:
+  name: acid-pglab
+spec:
+  teamId: "acid"
+  numberOfInstances: 3
+  volume:
+    size: 1Gi
+  users:
+    app_owner: [createdb]        # секрет: app-owner.acid-pglab.credentials.postgresql.acid.zalan.do
+  databases:
+    app: app_owner               # база app, владелец app_owner
+  postgresql:
+    version: "17"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # Шаг 6: раскомментировать и применить заново — синхронная реплика
+  # patroni:
+  #   synchronous_mode: true

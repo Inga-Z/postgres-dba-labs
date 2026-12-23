@@ -1,0 +1,19 @@
+# Сгенерировано Terraform (лаба 4). Руками не править — перезапишется.
+# pg1 — primary, все остальные узлы из var.nodes — реплики (цикл: новый узел попадает сюда сам).
+[primary]
+pg1 ansible_host=${nodes["pg1"].public_ip} private_ip=${nodes["pg1"].private_ip}
+
+[replicas]
+%{ for name, n in nodes ~}
+%{ if name != "pg1" ~}
+${name} ansible_host=${n.public_ip} private_ip=${n.private_ip}
+%{ endif ~}
+%{ endfor ~}
+
+[postgres:children]
+primary
+replicas
+
+[postgres:vars]
+ansible_user=ubuntu
+ansible_ssh_private_key_file=~/.ssh/aws_lab

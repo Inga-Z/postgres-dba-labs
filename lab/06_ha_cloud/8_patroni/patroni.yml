@@ -1,0 +1,48 @@
+scope: patroni_test
+namespace: /lab8/
+# name: задаётся переменной PATRONI_NAME в docker-compose.yml
+restapi:
+  listen: 0.0.0.0:8008
+  # connect_address: задаётся переменной PATRONI_RESTAPI_CONNECT_ADDRESS (pgnode1:8008 и т.д.)
+etcd3:
+  hosts: etcd1:2379,etcd2:2379,etcd3:2379
+bootstrap:
+  dcs:         # общий конфиг кластера, его Patroni запишет в etcd (ключ config)
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576 # 1 МБ = 1024 × 1024
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        wal_keep_size: '256MB'
+        max_wal_senders: 5
+        max_replication_slots: 5
+        max_connections: 50
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+postgresql:
+  listen: 0.0.0.0:5432
+  # connect_address: задаётся переменной PATRONI_POSTGRESQL_CONNECT_ADDRESS (pgnode1:5432 и т.д.)
+  data_dir: /var/lib/postgresql/data/pgdata
+  bin_dir: /usr/lib/postgresql/17/bin
+  pgpass: /tmp/pgpass0
+  authentication:
+    superuser:
+      username: postgres
+      # password: PATRONI_SUPERUSER_PASSWORD (из .env через compose)
+    replication:
+      username: repl_user_pg
+      # password: PATRONI_REPLICATION_PASSWORD (из .env через compose)
+    rewind:
+      username: rewind_user_pg
+      # password: PATRONI_REWIND_PASSWORD (из .env через compose)
+  pg_hba:
+    - local all all peer
+    - host replication repl_user_pg samenet scram-sha-256
+    - host all all 127.0.0.1/32 scram-sha-256
+    - host all all samenet scram-sha-256
+    
