@@ -19,7 +19,7 @@
 - В Dockerfile - взяли готовый образ postgres:17.11: в нём уже есть бинарники PostgreSQL. Добавили Python (на нём написан Patroni), venv для пакетов Patroni и curl для проверки REST API. В ENTRYPOINT указан путь к patroni.yml, сам файл монтирует compose, поэтому конфиг меняется без пересборки образа.
 - Patroni установлен в отдельное виртуальное окружение /opt/patroni, чтобы его Python-пакеты не конфликтовали с пакетами Python ОС (apt) и не перезатирали друг друга. Debian 13 без venv вообще не даёт ставить через pip (EXTERNALLY-MANAGED).
 - Patroni общается с двумя системами: с etcd и с PostgreSQL. Для каждой нужна своя библиотека, их ставят extras в скобках: etcd3 — клиент для API etcd v3, psycopg3 — драйвер PostgreSQL. ==4.1.6 фиксирует версию Patroni, чтобы образ собирался одинаково.
-- USER postgres: всё в контейнере, Patroni и PostgreSQL, сразу работает от postgres.
+- USER postgres: всё в контейнере, Patroni и PostgreSQL, сразу работает от postgres. PostgreSQL отказывается запускаться от root, а официальный entrypoint, который сам переключался на postgres через gosu, мы заменили на Patroni.
 - ENTRYPOINT — Patroni, а не официальный entrypoint: решать, делать initdb или копировать данные с лидера и кем стать, должен Patroni (по ключу initialize в etcd). Иначе на каждом узле был бы свой initdb и три разных кластера.
 - patroni.yml не входит в образ: compose подключает файл с Mac внутрь контейнера (bind mount, :ro). Поэтому после правки конфига образ пересобирать не нужно, достаточно patronictl reload. Но bootstrap.dcs после создания кластера уже не читается, общие настройки меняются через edit-config.
 
@@ -29,15 +29,15 @@
 - Писать пароли открыто в patroni.yml небезопасно: файл попадает в git, и пароль окажется в открытом доступе. .env в git не попадает (.gitignore). Docker Compose читает .env сам, потому что файл лежит в папке проекта, и подставляет значение в ${...} в docker-compose.yml: PATRONI_SUPERUSER_PASSWORD: ${PG_SUPERUSER_PASSWORD}. Внутри контейнера появляется переменная окружения PATRONI_SUPERUSER_PASSWORD. Patroni читает все переменные с префиксом PATRONI_ и превращает их в параметры конфига (authentication.superuser.password). Переменная окружения важнее значения в файле. Без префикса PATRONI_ Patroni переменную не заметит.
 - bootstrap.dcs — настройки инициализации кластера Patroni, применяются один раз. При первом старте Patroni записал их в etcd, в ключ /lab8/patroni_test/config, и дальше все узлы читают общие настройки оттуда. Поэтому правка bootstrap.dcs в файле ничего не меняет, менять нужно через patronictl edit-config. Так настройки (ttl, loop_wait, параметры PG) гарантированно одинаковы на всех узлах.
 - initialize хранит system identifier кластера: это и флаг «кластер создан» (ключ есть — initdb нельзя, только копировать с лидера), и проверка «это наш кластер» (номер сравнивается с данными узла). Создаётся атомарно, поэтому initdb делает только один узел.
-- `leader` = имя лидера, ключ на аренде (lease) TTL 30 с. Лидер продлевает её каждые 10 с (loop_wait). Если лидер умер, продлевать некому, через 30 с ключ удаляется и начинаются выборы. TTL нужен, потому что мёртвый узел не может сообщить, что умер.
+- `leader` = имя лидера, ключ на аренде (lease) TTL 30 с. Лидер продлевает её каждые 10 с (loop_wait). Если лидер умер, продлевать некому: ключ истекает не позже чем через 30 с после последнего продления (в 6.2 через 25,7 с после kill), и начинаются выборы. TTL нужен, потому что мёртвый узел не может сообщить, что умер.
 
 ## 4. Три узла
 - Реплика собирается через pg_basebackup. Patroni на новом узле видит в etcd ключ initialize, значит кластер уже есть и initdb делать не нужно. Он читает ключ leader, подключается к лидеру пользователем репликации (repl_user_pg, разрешён в pg_hba строкой host replication) и копирует его данные. Потом создаёт standby.signal, прописывает primary_conninfo и запускает PG. Дальше узел получает WAL по потоковой репликации.
 - TL 2 сразу после бутстрапа: initdb создаёт TL 1, но Patroni запускает PG как реплику и повышает (promote) его только после того, как узел взял ключ leader в etcd. Любой promote открывает новый таймлайн, отсюда 1 → 2. Реплики в этот момент снимали pg_basebackup на TL 1, получили «standby was promoted during online backup», и Patroni повторил копирование. Switchover 25.12 дал TL 3.
 - Слоты и wal_keep_size защищают WAL от удаления, пока реплика его не получила. wal_keep_size держит фиксированный объём (256MB) и не знает о репликах: если реплика отстала больше, она ломается («WAL segment has already been removed») и её нужно пересобирать. Слот держит WAL с позиции конкретной реплики (restart_lsn) без лимита, поэтому реплика догонит с любого отставания.
-- Опасность слота: если реплика умерла, WAL копится на primary и может заполнить диск. Защита: max_slot_wal_keep_size (на стенде -1, без лимита) и мониторинг pg_replication_slots. Patroni сам создаёт слоты на реплики (у меня pgnode1 и pgnode3 на лидере pgnode2) и удаляет слот, когда узел пропадает из etcd.
+- Опасность слота: если реплика умерла, WAL копится на primary и может заполнить диск. Защита: max_slot_wal_keep_size (на стенде -1, без лимита) и мониторинг pg_replication_slots. Patroni сам создаёт слоты на реплики (у меня pgnode1 и pgnode3 на лидере pgnode2) и удаляет слот пропавшего узла не сразу, а через member_slots_ttl (по умолчанию 30 мин). pgnode1 в 6.2–6.3 был выключен 27 мин, и его слот сохранился.
 - INSERT на реплику → cannot execute INSERT in a read-only transaction: это нормально. Реплика в recovery (pg_is_in_recovery() = true), её данные меняет только WAL с primary. Своя запись сломала бы побайтовое совпадение с primary, поэтому реплика доступна только для чтения (hot_standby). В 6.1 ошибка появилась потому, что HAProxy ещё считал pgnode1 primary. Это задержка проверки HAProxy, не ошибка кластера.
-- HAProxy определяет роль через REST API Patroni (порт 8008), а не через PG: /primary отвечает 200 только на лидере, /replica отвечает 200 только на здоровой реплике, иначе 503. Бэкенд write проверяет /primary (expect status 200), бэкенд read проверяет /replica. Сейчас лидер pgnode2: /primary 200, на pgnode1 и pgnode3 /replica 200. Проверки идут раз в inter 3s, статус меняется после rise 2 / fall 3 проверок подряд. Отсюда окно в несколько секунд после switchover (6.1).
+- HAProxy определяет роль через REST API Patroni (порт 8008), а не через PG: /primary отвечает 200 только на лидере, /replica отвечает 200 только на здоровой реплике, иначе 503. Бэкенд write проверяет /primary (expect status 200), бэкенд read проверяет /replica. При проверке 27.12 лидер pgnode2: /primary 200, на pgnode1 и pgnode3 /replica 200. Проверки идут раз в inter 3s, статус меняется после rise 2 / fall 3 проверок подряд. Отсюда окно в несколько секунд после switchover (6.1).
 
 ## 5. HAProxy
 - Переключение лидера делает только Patroni, через etcd. HAProxy лишь решает, куда отправлять запросы. Даже если HAProxy ошибётся, failover не случится. Узел просто ненадолго выпадет из списка write, и клиенты получат ошибку подключения. Неприятно, но данные не пострадают.
@@ -108,7 +108,32 @@ docker exec pgnode2 psql -U postgres -qAtc "select min(ts), max(ts), count(*) fr
 Итог: лидер pgnode2, pgnode1 стал репликой и догнал сам, без pg_rewind: при плановом switchover расхождения нет.
 
 ### 6.2 stop vs kill
+- `stop` - корректная остановка и Patroni сам удалил ключ, реплики увидят это почти сразу (они подписаны на изменения в etcd) и проведут выборы за пару секунд. При stop старый лидер успевает отдать репликам весь WAL, потерь нет.
+    - date +%T; docker stop pgnode2; date +%T — остановка 2 с (SIGTERM → Patroni сделал fast shutdown PG и освободил ключ leader).
+    - Простой записи 13,6 с (10:07:26.089 → 10:07:39.653 UTC). Patroni ≈ 1,4 с (shutdown 26.2, promote pgnode1 27.5, TL 3 → 4), остальное — HAProxy.
+    - HAProxy: pgnode1 UP в write в 32.7, pgnode2 DOWN только в 39.4 (Layer4 timeout: мёртвый узел не отвечает, каждая проверка ждёт таймаут). Снова окно «2 UP», но один мёртвый. Гипотеза: подключение цикла попало на мёртвый узел и висело, весь цикл ждал его. В логе HAProxy «1 sessions active» на pgnode2 в момент DOWN.
+    - Потерь нет: fast shutdown передал весь WAL (End of WAL reached on timeline 3 на pgnode1), последняя строка на новом лидере.
+    - Вывод: при штатной остановке failover быстрый, узкое место — обнаружение мёртвого узла в HAProxy.
+- `kill` - некорректная остановка и Patroni умирает мгновенно, а ключ остаётся в etcd. При kill последние транзакции могли не успеть уйти на реплики. Репликация асинхронная, и Patroni разрешает повысить реплику с отставанием до maximum_lag_on_failover. 
+    - Окно 4: аренда ключа leader (etcdctl lease timetolive). До kill remaining прыгает к 30 каждые ~10 с (loop_wait), после kill продлений нет → remaining(0s) → already expired в 10:38:28.
+      ```shell
+      L=$(docker exec etcd1 etcdctl get /lab8/patroni_test/leader -w json | python3 -c 'import sys,json; print("%x" % json.load(sys.stdin)["kvs"][0]["lease"])')
+      while true; do echo "$(date +%T) leader=$(docker exec etcd1 etcdctl get /lab8/patroni_test/leader --print-value-only) | $(docker exec etcd1 etcdctl lease timetolive $L)"; sleep 1; done
+      ```
+    - kill 10:38:03.197 (exit 137 = SIGKILL). Простой записи 31,4 с (10:38:03.171 → 10:38:34.598). Из них ~25,7 с ожидание истечения аренды (убитый Patroni не удалил ключ, реплики ждут, пока он жив), promote pgnode2 0,1 с (TL 4 → 5), HAProxy rise 2 5,4 с.
+    - HAProxy убрал pgnode1 в 18.8, раньше выборов → «no server available» до 34.5 (окно «0 UP», клиенты получают отказ подключения).
+    - Потерь не видно (последняя строка есть на pgnode2), но при kill это не гарантировано: асинхронная репликация, maximum_lag_on_failover 1 МБ.
+    - Вывод stop vs kill: при stop Patroni освобождает ключ, и failover занимает секунды. При kill время failover ≈ остаток TTL (до 30 с), потому что реплики узнают о смерти лидера только по истечению аренды. Уменьшить ttl — быстрее failover, но выше риск ложного переключения при короткой заминке лидера или etcd.
+
 ### 6.3 pg_rewind
+- pg_rewind не догоняет данные, а только убирает расхождение. При некорректной остановке в старом праймери остаются записи, которых нет на новом праймери. После kill pgnode1 нельзя просто подключить репликой: у него может быть WAL после точки развилки, где pgnode2 перешёл на новый таймлайн (по 00000005.history: TL 4 → 5 в 0/4075308). Истории двух узлов расходятся. pg_rewind pgnode1 откатывает до данных, которые есть на новом праймери pgnode2 и дальше узел догоняет репликацией. Это намного быстрее, чем pg_basebackup всей базы. При stop развилки нет: старый лидер отдаёт весь WAL перед выходом. 
+- Нужные настройки должны быть в patroni.yml: use_pg_rewind: true, а в .env есть пароль пользователя для rewind. Ещё pg_rewind требует wal_log_hints = on или контрольные суммы страниц. Patroni включает wal_log_hints = on всегда, по умолчанию.
+    - Прогноз: понадобится pg_rewind. Подтвердился.
+    - docker start pgnode1 → Patroni: doing crash recovery in a single user mode (PG был убит, а pg_rewind требует корректно остановленный кластер) → Local timeline=4 lsn=0/5000028 против истории лидера 4 0/4075308 → running pg_rewind from pgnode2 (rewind_user_pg) → servers diverged at WAL location 0/4075308, rewinding from last common checkpoint 0/406CC60, Done! за 0,5 с → starting as a secondary. Весь возврат ~1 с.
+    - Итог: pgnode1 Replica | streaming TL 5, ticks 1249 строк на всех трёх узлах.
+    - Почему rewind нужен после kill всегда: crash recovery пишет в WAL свою контрольную точку (0/5000028), уже после развилки. Истории расходятся даже без клиентских транзакций.
+    - Проверки: patronictl history (TL 1–4, кто и когда стал лидером), show wal_log_hints = on (без него или без контрольных сумм страниц pg_rewind не работает).
+
 ### 6.4 edit-config
 ### 6.5 synchronous_mode
 ### 6.6 nofailover
