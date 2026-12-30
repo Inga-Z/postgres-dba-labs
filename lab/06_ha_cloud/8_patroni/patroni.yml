@@ -45,4 +45,3 @@ postgresql:
     - host replication repl_user_pg samenet scram-sha-256
     - host all all 127.0.0.1/32 scram-sha-256
     - host all all samenet scram-sha-256
-    
