@@ -150,6 +150,20 @@ docker exec pgnode2 psql -U postgres -qAtc "select min(ts), max(ts), count(*) fr
 - Вывод: общие параметры — только в etcd, лучше файлом в git и `edit-config --apply`; в локальном patroni.yml — только то, что относится к узлу.
 
 ### 6.5 synchronous_mode
+- Шаги: 1 — включение, 2 — stop Sync Standby, 3 — kill последней реплики без strict, 4 — strict без реплик.
+- При docker stop синхронная реплика ждёт, пока лидер её освободит (в логе: «Waiting for primary to release us from synchronous standby»). Пока ждёт, она продолжает принимать WAL и подтверждать COMMIT. Лидер в ближайшем цикле назначает синхронной другую реплику, и только потом первая отключается, поэтому паузы нет. При docker kill реплика исчезает сразу, и COMMIT ждёт подтверждения от того, кого уже нет, пока лидер не поменяет список в следующем цикле.
+- Длина паузы зависит от того, когда наступит следующий цикл лидера: максимум ~loop_wait (10 с) плюс время цикла. В опыте повезло: kill в 59.12, цикл в 01.43, COMMIT висел ~2,2 с.
+- При 3 узлах, synchronous_node_count = 1 и strict запись встаёт, если падают любые 2 узла: две реплики (COMMIT ждёт, в списке '*'), лидер + Sync Standby (асинхронную реплику Patroni не повышает), лидер + асинхронная (новый лидер без реплик). Ответ зависит от настроек: synchronous_mode_strict (ждать или писать одному), synchronous_node_count (сколько реплик ждём), synchronous_commit (что именно ждём), тегов nosync / sync_priority (кого можно делать синхронным) и loop_wait (как быстро лидер меняет синхронную реплику).
+- Плата за RPO = 0:
+    - скорость: каждый COMMIT ждёт сеть до синхронной реплики и её fsync, поэтому синхронную реплику держат рядом;
+    - доступность или гарантия: со strict без синхронной реплики запись стоит; без strict запись идёт, но гарантия молча пропадает. При внезапной потере Sync Standby в обоих режимах пауза до loop_wait;
+    - железо: для strict нужно минимум 3 узла PostgreSQL. Не для большинства, а чтобы отказ одной реплики не останавливал запись: её место займёт вторая.
+- 6.5б — HAProxy отправил INSERT на реплику. В шаге 4 после `docker start pgnode3` одна вставка получила «cannot execute INSERT in a read-only transaction». В логе HAProxy: «write/pgnode3 is UP/READY (resolves again)» — до первой проверки /primary, потом 503 → DOWN.
+    - Причина: пока контейнер убит, его имени нет в DNS Docker (в логе `DNS NX status`), и HAProxy выводит сервер из работы. После start имя появляется снова, и HAProxy по умолчанию (`init-state up`) сразу считает сервер UP, ещё до проверки /primary. До первой проверки (до inter 3s) в write два UP-сервера, и часть INSERT уходит на реплику. Это не split brain: реплика запись отвергает, данные не расходятся, клиент получает ошибку.
+    - Исправление: `init-state fully-down` в default-server секций write и read. Первая попытка разорвала пару `on-marked-down shutdown-sessions` — поймала проверкой `haproxy -c` во временном контейнере до рестарта.
+    - Проверка: kill/start pgnode1 → «write/pgnode1 is DOWN/READY (resolves again)», read/pgnode1 UP только после «Layer7 check passed». В ticks 141 вставка, максимальный разрыв 0,57 с, ошибок нет.
+    - Цена: рестарт HAProxy — 4,3 с без записи: все серверы стартуют DOWN, UP после rise 2 × inter 3s.
+
 ### 6.6 nofailover
 ### 6.7 pause
 ### 6.8 сетевой разрыв
